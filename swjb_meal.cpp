@@ -53,7 +53,7 @@ static void applyTheme(){ COLORREF bg1,bg2,bg3,gr,tx,white=RGB(255,255,255);
 
 static const UINT WM_APP_FETCH_DONE = WM_APP + 1;
 static const UINT TRAY_MSG = WM_APP + 2;
-static const UINT TIMER_ID = 1, TRAY_UID = 101;
+static const UINT TIMER_ID = 1, TIMER_MIN = 3, TRAY_UID = 101;
 enum { CMD_RESTORE = 2001, CMD_REFRESH, CMD_EXIT, CMD_THEME_DARK, CMD_THEME_LIGHT, CMD_STARTUP };
 static const int CMD_ALG_BASE = 2100; // +1..19
 static const int CMD_SIZE_BASE = 2200; // +0..2 (최소/기본/크게)
@@ -74,7 +74,7 @@ static time_t g_lastFetch=0;
 static int    g_scrollY=0,g_contentH=0,g_winH=260,g_hoverIdx=-1;
 static POINT  g_dragOff{};
 static std::vector<DayMenu> g_week;
-static std::string g_viewDate,g_fetchDate;
+static std::string g_viewDate,g_fetchDate,g_today;   // g_today: 자정 넘김 감지용
 static std::wstring g_tipText,g_fontName;
 static ULONG_PTR g_gdipTok=0;
 static Gdiplus::Image *g_imgRefresh=nullptr,*g_imgMin=nullptr,*g_imgClose=nullptr;
@@ -343,6 +343,7 @@ static void drawTri(HDC hdc,int cx,int cy,bool left,COLORREF c){ POINT t[3];
 static void paint(HDC hdc){ RECT rc; GetClientRect(g_hwnd,&rc); int W=rc.right,H=rc.bottom;
     HDC mem=CreateCompatibleDC(hdc); HBITMAP bmp=CreateCompatibleBitmap(hdc,W,H); HBITMAP ob=(HBITMAP)SelectObject(mem,bmp);
     HBRUSH bg=CreateSolidBrush(COL_BG); RECT full{0,0,W,H}; FillRect(mem,&full,bg); DeleteObject(bg);
+    SetBkMode(mem,TRANSPARENT);   // 모든 텍스트 투명 배경(헤더 없는 최소 모드 포함)
 
     if(!g_collapsed){ SaveDC(mem); IntersectClipRect(mem,0,HEADER_H,W,H-NAV_H); DrawBody(mem,HEADER_H+2-g_scrollY,false); RestoreDC(mem,-1); }
 
@@ -487,11 +488,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
             case CMD_STARTUP: setStartup(!startupOn()); break;
             case CMD_EXIT: DestroyWindow(hwnd); break;
         } return 0; }
-    case WM_TIMER: if(wp==TIMER_ID&&fetchDue())startFetch(g_viewDate); return 0;
+    case WM_TIMER:
+        if(wp==TIMER_ID){ if(fetchDue())startFetch(g_viewDate); }
+        else if(wp==TIMER_MIN){ std::string t=todayStr();     // 자정 넘김 → 자동 날짜 이동
+            if(t!=g_today){ bool wasToday=(g_viewDate==g_today); g_today=t;
+                if(wasToday)gotoDate(t); else InvalidateRect(hwnd,nullptr,FALSE); } }
+        return 0;
     case WM_APP_FETCH_DONE:{ g_fetching=false; bool ok=(wp==1); auto* wk=(std::vector<DayMenu>*)lp; g_lastOk=ok;
         if(ok&&wk&&!wk->empty()){ g_week=*wk; g_lastFetch=time(nullptr); saveCache(); relayout(); } else InvalidateRect(hwnd,nullptr,FALSE);
         delete wk; return 0; }
-    case WM_DESTROY: trayRemove(); KillTimer(hwnd,TIMER_ID); PostQuitMessage(0); return 0;
+    case WM_DESTROY: trayRemove(); KillTimer(hwnd,TIMER_ID); KillTimer(hwnd,TIMER_MIN); PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp); }
 
@@ -504,7 +510,7 @@ int WINAPI WinMain(HINSTANCE hInst,HINSTANCE,LPSTR,int){
     int x=-1,y=-1; bool haveCfg=loadConfig(x,y);   // FONT/위치/접힘/테마/알레르기 반영
     recalcMask(); applyTheme(); applySizePreset();
     loadFontAsset();                               // assets/font.ttf 있으면 최우선 사용
-    g_viewDate=todayStr();
+    g_viewDate=todayStr(); g_today=g_viewDate;
     createFonts();
 
     WNDCLASSW wc{}; wc.lpfnWndProc=WndProc; wc.hInstance=hInst; wc.hCursor=LoadCursor(nullptr,IDC_ARROW); wc.lpszClassName=L"SwjbMealWidget"; RegisterClassW(&wc);
@@ -524,6 +530,7 @@ int WINAPI WinMain(HINSTANCE hInst,HINSTANCE,LPSTR,int){
     SetWindowPos(g_hwnd,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
 
     SetTimer(g_hwnd,TIMER_ID,30*60*1000,nullptr);
+    SetTimer(g_hwnd,TIMER_MIN,60*1000,nullptr);   // 1분마다 자정 넘김 확인
     startFetch(g_viewDate);   // 시작 시 항상 1회 크롤링
 
     MSG msg; while(GetMessageW(&msg,nullptr,0,0)>0){ TranslateMessage(&msg); DispatchMessageW(&msg); }
